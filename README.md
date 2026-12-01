@@ -4,7 +4,7 @@ RUNN es una aplicación web para diseñar rutas de running de forma rápida: se 
 
 No requiere registro ni cuenta, no guarda datos en ningún servidor y es gratuita.
 
-**Demo:** [Haz click aquí para probar la demo](https://davidoteros.github.io/RUNN/)
+**Demo:** [Haz click aquí para probar la demo](https://davidoteros.github.io/runn/)
 
 ## Funcionalidades
 
@@ -31,8 +31,8 @@ Las librerías del front (Leaflet, Chart.js) están vendorizadas en el repositor
 No hace falta build ni instalar dependencias: basta con servir la carpeta del proyecto con cualquier servidor estático.
 
 ```bash
-git clone https://github.com/a24davidos/RUNN.git
-cd RUNN
+git clone https://github.com/davidoteros/runn.git
+cd runn
 python3 -m http.server 8000
 ```
 
