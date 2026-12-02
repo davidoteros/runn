@@ -10,6 +10,9 @@ export const ICONANCHOR = 15
 export const COLOR = '#000'
 export const WEIGHT = 4
 
+//Guardar la ruta en localStorage y restaurarla al entrar
+export const SAVE_ROUTE = false
+
 export const SEARCH_DEBOUNCE_MS = 350
 export const SEARCH_MIN_CHARS = 3
 export const SEARCH_MAX_RESULTS = 4

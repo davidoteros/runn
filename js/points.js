@@ -6,7 +6,6 @@ import { fetchRoute, resetRouteGeometry } from './route.js'
 import { savePointsLS, loadPointsLS, clearPointsLS } from './storage.js'
 
 let pointList = document.getElementById('point-list')
-let pointItems = pointList.getElementsByTagName('li')
 
 let spanCounterPoints = document.getElementById('counter')
 
@@ -14,114 +13,203 @@ let btnClearRoute = document.getElementById('btn-clear-route')
 let btnUndoPoint = document.getElementById('btn-undo-point')
 let btnUndoPointFab = document.getElementById('btn-undo-point-fab')
 
-let pointDict = {}
+// ==================== Estado ====================
 
-//Guarda el <li> que se está arrastrando mientras dura el drag
-let draggedItem = null
-//Marcador que indica dónde caería el punto si soltamos ahora; ver handleDragOver
-let dragPlaceholder = null
-//Orden de los puntos (ids) justo antes de empezar a arrastrar en la lista lateral
-let dragStartOrder = null
-
-// ==================== Pila de undo ====================
+//Puntos de la ruta, en orden: [{ id, lat, lng }]. No se modifica, siempre se crea un array nuevo
+let points = []
 
 // Máximo 20 acciones.
 const MAX_UNDO = 20
 let undoStack = []
 
-//Evita que las operaciones que hace el propio undo se registren a sí mismas
-let isUndoing = false
+//Guardamos los markers por id
+const markers = new Map()
 
-function pushUndoAction(action) {
-    if (isUndoing) return
+//Guarda el <li> que se está arrastrando mientras dura el drag
+let draggedItem = null
+//Marcador que indica dónde caería el punto si soltamos ahora; ver handleDragOver
+let dragPlaceholder = null
 
-    undoStack.push(action)
-    if (undoStack.length > MAX_UNDO) undoStack.shift()
-
-    updateUndoButtonState()
+function uid() {
+    return crypto.randomUUID()
 }
 
-function undoLastAction() {
+//Coordenadas de la ruta, formato [lng, lat]
+function toRouteCoords(points) {
+    return points.map(({ lat, lng }) => [lng, lat])
+}
+
+function sameRoute(a, b) {
+    return (
+        a.length === b.length &&
+        a.every((p, i) => p.id === b[i].id && p.lat === b[i].lat && p.lng === b[i].lng)
+    )
+}
+
+// ==================== Commit / Undo ====================
+
+//Aplica el cambio y guarda lo anterior para poder deshacerlo
+function commit(next) {
+
+    if (sameRoute(points, next)) return
+
+    pushSnapshot(points)
+    points = next
+    applyPoints()
+}
+
+//Cada vez que cambian los puntos: pintamos, guardamos en localStorage y recalculamos la ruta
+function applyPoints() {
+    render()
+
+    let coords = toRouteCoords(points)
+    savePointsLS(coords)
+    fetchRoute(coords)
+}
+
+function pushSnapshot(snapshot) {
+    undoStack.push(snapshot)
+    if (undoStack.length > MAX_UNDO) undoStack.shift()
+}
+
+function undo() {
     if (undoStack.length === 0) return
 
-    let action = undoStack.pop()
-
-    isUndoing = true
-    try {
-        switch (action.type) {
-            case 'add':
-                deletePointById(action.id)
-                break
-            case 'delete':
-                restoreDeletedPoint(action)
-                break
-            case 'move':
-                restoreMarkerPosition(action)
-                break
-            case 'reorder':
-                restoreOrder(action.order)
-                break
-        }
-    } catch (err) {
-        console.error('Error al deshacer la acción:', err)
-    } finally {
-        isUndoing = false
-    }
-
-    updateUndoButtonState()
+    points = undoStack.pop()
+    applyPoints()
 }
 
-//Vuelve a crear un punto borrado, en la misma posición de la lista en la que estaba
-function restoreDeletedPoint({ lat, lng, index }) {
-    let marker = createPointMarker(lat, lng, 0)
-    wireMarkerEvents(marker)
+// ==================== Acciones ====================
 
-    let li = createPointListItem(marker, 0)
-    let referenceLi = pointItems[index]
-    if (referenceLi) {
-        pointList.insertBefore(li, referenceLi)
-    } else {
-        pointList.appendChild(li)
-    }
-
-    syncPointsAndRoute()
+export function addPoint(lat, lng) {
+    commit([...points, { id: uid(), lat, lng }])
 }
 
-//Devuelve el marker a la posición que tenía antes del drag
-function restoreMarkerPosition({ id, from }) {
-    let marker = pointDict[id]
-    if (!marker) return
-
-    marker.setLatLng(from)
-    updateLi(id, from.lat, from.lng)
-    refreshRoute()
+function deletePoint(id) {
+    commit(points.filter((p) => p.id !== id))
 }
 
-//Reordena la lista según el orden de ids indicado
-function restoreOrder(order) {
-    order.forEach((id) => {
-        let li = pointList.querySelector(`[data-point-id="${id}"]`)
-        if (li) pointList.appendChild(li)
+function movePoint(id, lat, lng) {
+    commit(points.map((p) => (p.id === id ? { ...p, lat, lng } : p)))
+}
+
+function reorderPoints(ids) {
+    commit(ids.map((id) => points.find((p) => p.id === id)).filter(Boolean))
+}
+
+export function restoreSavedPoints() {
+    let saved = loadPointsLS()
+    if (saved.length === 0) return
+
+    points = saved.map(([lng, lat]) => ({ id: uid(), lat, lng }))
+    render()
+    fetchRoute(toRouteCoords(points))
+}
+
+//Borrar ruta: puntos + geometría/elevación
+function clearRoute() {
+    points = []
+    //Un borrado total no es deshacible: las acciones previas dejarían de tener sentido
+    undoStack = []
+    render()
+
+    clearPointsLS()
+    resetRouteGeometry()
+}
+
+// ==================== Render ====================
+
+function render() {
+    renderMarkers()
+    renderList()
+    renderCounter()
+    renderUndoButton()
+}
+
+//Quitamos los markers que sobran, creamos los que faltan y actualizamos el resto
+function renderMarkers() {
+    let ids = new Set(points.map((p) => p.id))
+
+    markers.forEach((marker, id) => {
+        if (ids.has(id)) return
+        markers.delete(id)
+        marker.remove()
     })
 
-    syncPointsAndRoute()
+    points.forEach(({ id, lat, lng }, index) => {
+        let marker = markers.get(id)
+
+        if (!marker) {
+            marker = createPointMarker(id, lat, lng)
+            wireMarkerEvents(marker, id)
+            markers.set(id, marker)
+        }
+
+        if (!marker.getLatLng().equals([lat, lng])) marker.setLatLng([lat, lng])
+
+        let el = marker.getElement()
+        el.querySelector('.marker-number').textContent = index + 1
+        //Invierte los colores del último punto de la ruta
+        el.classList.toggle('is-last', index === points.length - 1)
+    })
 }
 
-function getOrderIds() {
-    return Array.from(pointItems).map((li) => li.dataset.pointId)
+function renderList() {
+    pointList.replaceChildren(...points.map(createPointListItem))
 }
 
-function updateUndoButtonState() {
+function renderCounter() {
+    spanCounterPoints.textContent = points.length
+}
+
+function renderUndoButton() {
     let disabled = undoStack.length === 0
     btnUndoPoint.disabled = disabled
     btnUndoPointFab.disabled = disabled
 }
 
+//Creamos el marker, el número se lo pone renderMarkers
+function createPointMarker(id, lat, lng) {
+    let marker = L.marker([lat, lng], {
+        icon: L.divIcon({
+            className: 'numbered-marker',
+            html: '<span class="marker-number"></span>',
+            iconSize: [ICONSIZE, ICONSIZE],
+            iconAnchor: [ICONANCHOR, ICONANCHOR],
+        }),
+        draggable: true,
+    })
+
+    marker.addTo(state.map)
+    marker.getElement().dataset.pointId = id
+
+    return marker
+}
+
+//Creamos el <li> de la lista asociado a ese punto
+function createPointListItem({ id, lat, lng }, index) {
+    let li = document.createElement('li')
+    li.classList.add('point-item')
+    li.dataset.pointId = id
+    li.draggable = true
+
+    li.innerHTML = `
+        <span class="drag-handle"><span class="icon-svg icon-svg-drag"></span></span>
+        <span class="point-number">${index + 1}</span>
+        <span class="point-coords">${lat.toFixed(4)}, ${lng.toFixed(4)}</span>
+        <button class="delete-btn"><span class="icon-svg icon-svg-x"></span></button>
+    `
+
+    return li
+}
+
+// ==================== Eventos ====================
+
 export function initPointsEvents() {
     //Evento para eliminar puntos
     pointList.addEventListener('click', (e) => {
         if (e.target.closest('.delete-btn')) {
-            deletePoint(e)
+            deletePoint(e.target.closest('li').dataset.pointId)
         }
     })
 
@@ -134,107 +222,29 @@ export function initPointsEvents() {
     //Botón para limpiar la ruta
     btnClearRoute.addEventListener('click', clearRoute)
     //Botón para deshacer: revierte la última acción realizada
-    btnUndoPoint.addEventListener('click', undoLastAction)
+    btnUndoPoint.addEventListener('click', undo)
     //Botón de deshacer flotando sobre el mapa, para móvil
-    btnUndoPointFab.addEventListener('click', undoLastAction)
+    btnUndoPointFab.addEventListener('click', undo)
 
     //Al arrancar no hay nada que deshacer
-    updateUndoButtonState()
+    renderUndoButton()
 }
 
-//Monta marker + li + contador
-function createPoint(lat, lng) {
-    let pointNumber = Object.keys(pointDict).length + 1
-
-    let marker = createPointMarker(lat, lng, pointNumber)
-    wireMarkerEvents(marker)
-
-    let li = createPointListItem(marker, pointNumber)
-    pointList.appendChild(li)
-
-    updateSpanCounter(pointNumber)
-    updateLastMarker()
-
-    return marker
-}
-
-export function addPoint(lat, lng) {
-    let marker = createPoint(lat, lng)
-    pushUndoAction({ type: 'add', id: marker._leaflet_id })
-    refreshRoute()
-}
-
-export function restoreSavedPoints() {
-    let saved = loadPointsLS()
-    if (saved.length === 0) return
-
-    saved.forEach(([lng, lat]) => createPoint(lat, lng))
-    fetchRoute(getRouteCoords())
-}
-
-//Coordenadas de la ruta en el orden de la lista, formato [lng, lat]
-function getRouteCoords() {
-    return Array.from(pointItems).map((li) => {
-        let marker = pointDict[li.dataset.pointId]
-        let { lat, lng } = marker.getLatLng()
-        return [lng, lat]
-    })
-}
-
-//Cada vez que cambian los puntos: guardamos en localStorage y recalculamos la ruta
-function refreshRoute() {
-    let coords = getRouteCoords()
-    savePointsLS(coords)
-    fetchRoute(coords)
-}
-
-//Creamos el marker numerado y lo guardamos en pointDict
-function createPointMarker(lat, lng, number) {
-    let marker = L.marker([lat, lng], {
-        icon: L.divIcon({
-            className: 'numbered-marker',
-            html: `<span class="marker-number">${number}</span>`,
-            iconSize: [ICONSIZE, ICONSIZE],
-            iconAnchor: [ICONANCHOR, ICONANCHOR],
-        }),
-        draggable: true,
-    })
-
-    marker.addTo(state.map)
-    marker.getElement().dataset.pointId = marker._leaflet_id
-    pointDict[marker._leaflet_id] = marker
-
-    return marker
-}
-
-//Eventos del marker: arrastrar recalcula la ruta, click derecho lo borra
-function wireMarkerEvents(marker) {
-    //Posición del marker justo antes de empezar a arrastrarlo, para poder deshacer el movimiento
-    let dragStartPosition = null
-
+//Eventos del marker: arrastrar mueve el punto, click derecho lo borra
+function wireMarkerEvents(marker, id) {
     marker.on('dragstart', function () {
-        dragStartPosition = marker.getLatLng()
         marker.getElement().classList.add('dragging')
     })
 
     marker.on('dragend', function () {
         marker.getElement().classList.remove('dragging')
 
-        let position = marker.getLatLng()
-        if (dragStartPosition) {
-            pushUndoAction({
-                type: 'move',
-                id: marker._leaflet_id,
-                from: dragStartPosition,
-            })
-        }
-
-        refreshRoute()
-        updateLi(marker._leaflet_id, position.lat, position.lng)
+        let { lat, lng } = marker.getLatLng()
+        movePoint(id, lat, lng)
     })
 
     marker.addEventListener('contextmenu', function () {
-        deletePointById(marker._leaflet_id)
+        deletePoint(id)
     })
 
     //Evitamos que el click sobre el marker le cree otro marquer encima
@@ -243,77 +253,17 @@ function wireMarkerEvents(marker) {
     })
 }
 
-//Creamos el <li> de la lista asociado a ese marker
-function createPointListItem(marker, number) {
-    let li = document.createElement('li')
-    li.classList.add('point-item')
-    li.dataset.pointId = marker._leaflet_id
-    li.draggable = true
-
-    let { lat, lng } = marker.getLatLng()
-    li.innerHTML = `
-        <span class="drag-handle"><span class="icon-svg icon-svg-drag"></span></span>
-        <span class="point-number">${number}</span>
-        <span class="point-coords">${lat.toFixed(4)}, ${lng.toFixed(4)}</span>
-        <button class="delete-btn"><span class="icon-svg icon-svg-x"></span></button>
-    `
-
-    return li
-}
-
-function deletePoint(e) {
-    let id = e.target.closest('li').dataset.pointId
-    deletePointById(id)
-}
-
-//Quitamos el <li> de la lista
-function removePointListItem(id) {
-    let item = pointList.querySelector(`[data-point-id="${id}"]`)
-    if (item) item.remove()
-}
-
-//Quitamos el marker de Leaflet y su referencia en pointDict
-function removePointMarker(id) {
-    if (!pointDict[id]) return
-    pointDict[id].remove()
-    delete pointDict[id]
-}
-
-//Borrar un punto: li + marker + renumerar + recalcular ruta
-function deletePointById(id) {
-    //Si el punto ya no existe (doble borrado) no hacemos nada
-    if (!pointDict[id]) return
-
-    //Guardamos dónde estaba antes de borrarlo, por si hay que deshacerlo
-    let li = pointList.querySelector(`[data-point-id="${id}"]`)
-    let index = Array.from(pointItems).indexOf(li)
-    let { lat, lng } = pointDict[id].getLatLng()
-
-    removePointListItem(id)
-    removePointMarker(id)
-
-    pushUndoAction({ type: 'delete', lat, lng, index })
-
-    syncPointsAndRoute()
-}
-
 function handleDragStart(e) {
     let item = e.target.closest('.point-item')
     if (!item) return
 
     draggedItem = item
-    //Guardamos el orden de partida para poder deshacer el reordenado si cambia
-    dragStartOrder = getOrderIds()
     e.dataTransfer.effectAllowed = 'move'
     //Altura de la fila real, para que el hueco ocupe justo lo mismo que ella
     let itemHeight = draggedItem.offsetHeight
 
-    //Creamos el hueco y colapsamos la fila original juntos, en el mismo instante,
-    //para que no haya un frame intermedio donde ambos ocupen espacio a la vez (ver
-    //setTimeout más abajo: es el mismo delay que ya evita interferir con la foto de arrastre).
-    //No movemos draggedItem directamente: si el elemento que se está arrastrando se
-    //desconecta del DOM mientras dura el drag nativo, el navegador puede cancelar la
-    //operación y el cursor se queda en "prohibido" de forma intermitente.
+    //Creamos el hueco y ocultamos la fila a la vez, con setTimeout para no estropear la foto de arrastre.
+    //No movemos la fila hasta soltar: si sale del DOM, el navegador puede cancelar el drag
     setTimeout(() => {
         dragPlaceholder = document.createElement('li')
         dragPlaceholder.className = 'point-item drag-placeholder'
@@ -358,73 +308,5 @@ function handleDragEnd() {
     if (draggedItem) draggedItem.classList.remove('dragging')
     draggedItem = null
 
-    //Si el orden cambió respecto al de partida, lo registramos para poder deshacerlo
-    if (dragStartOrder) {
-        let currentOrder = getOrderIds()
-        let orderChanged = currentOrder.some((id, i) => id !== dragStartOrder[i])
-        if (orderChanged) {
-            pushUndoAction({ type: 'reorder', order: dragStartOrder })
-        }
-        dragStartOrder = null
-    }
-
-    syncPointsAndRoute()
-}
-
-function recalculatePoints() {
-    let arrPointItems = Array.from(pointItems)
-
-    arrPointItems.forEach((li, index) => {
-        setPointNumber(li, pointDict[li.dataset.pointId], index + 1)
-    })
-
-    //Recalculamos el contador de puntos
-    updateSpanCounter(arrPointItems.length)
-    updateLastMarker()
-}
-
-//Invierte los colores del último punto de la ruta
-function updateLastMarker() {
-    let items = Array.from(pointItems)
-    items.forEach((li, index) => {
-        let el = pointDict[li.dataset.pointId].getElement()
-        el.classList.toggle('is-last', index === items.length - 1)
-    })
-}
-
-//Tras borrar un punto o reordenar la lista: renumera y vuelve a pedir la ruta
-function syncPointsAndRoute() {
-    recalculatePoints()
-    refreshRoute()
-}
-
-//Borrar ruta: puntos + geometría/elevación
-function clearRoute() {
-    pointList.innerHTML = ''
-    Object.values(pointDict).forEach((marker) => marker.remove())
-    pointDict = {}
-    updateSpanCounter(0)
-
-    //Un borrado total no es deshacible: las acciones previas dejarían de tener sentido
-    undoStack = []
-    updateUndoButtonState()
-
-    clearPointsLS()
-    resetRouteGeometry()
-}
-
-function setPointNumber(li, marker, number) {
-    li.querySelector('.point-number').innerHTML = number
-    marker.getElement().querySelector('.marker-number').innerHTML = number
-}
-
-function updateSpanCounter(count) {
-    spanCounterPoints.innerHTML = count
-}
-
-function updateLi(id, lat, lng) {
-    let target = Array.from(pointItems).find((x) => x.dataset.pointId == id)
-    //Si el punto se borró justo antes de que terminara el drag, no hay li que actualizar
-    if (!target) return
-    target.children[2].innerText = `${lat.toFixed(4)}, ${lng.toFixed(4)}`
+    reorderPoints(Array.from(pointList.children).map((li) => li.dataset.pointId))
 }

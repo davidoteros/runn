@@ -1,9 +1,13 @@
 // ==================== Local Storage ====================
 
+import { SAVE_ROUTE } from './config.js'
+
 const KEY = 'runn:points'
 const TTL_MS = 24 * 60 * 60 * 1000
 
 export function savePointsLS(points) {
+    if (!SAVE_ROUTE) return
+
     try {
         localStorage.setItem(KEY, JSON.stringify({ savedAt: Date.now(), points }))
     } catch (err) {
@@ -12,6 +16,8 @@ export function savePointsLS(points) {
 }
 
 export function loadPointsLS() {
+    if (!SAVE_ROUTE) return []
+
     try {
         let item = localStorage.getItem(KEY)
         if (!item) return []
