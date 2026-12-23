@@ -41,4 +41,4 @@ Y abrir `http://localhost:8000` en el navegador.
 
 ## Licencia
 
-MIT © a24davidos
+MIT © davidoteros
